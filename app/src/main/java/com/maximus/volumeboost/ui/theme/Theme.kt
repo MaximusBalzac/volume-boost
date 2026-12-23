@@ -32,6 +32,13 @@ private val LightColors = lightColorScheme(
     onSurfaceVariant = Color(0xFF656D76)
 )
 
+/** The bright dark-theme shades are too faint to read on a light background. */
+val warningColor: Color
+    @Composable get() = if (isSystemInDarkTheme()) WarningAmber else WarningAmberOnLight
+
+val successColor: Color
+    @Composable get() = if (isSystemInDarkTheme()) SuccessGreen else SuccessGreenOnLight
+
 @Composable
 fun VolumeBoostTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

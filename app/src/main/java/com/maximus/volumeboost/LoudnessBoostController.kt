@@ -3,6 +3,7 @@ package com.maximus.volumeboost
 import android.content.Context
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.util.Log
 
 /**
@@ -25,6 +26,9 @@ class LoudnessBoostController(private val context: Context) {
             AudioManager.STREAM_ALARM,
             AudioManager.STREAM_NOTIFICATION
         )
+
+        private val MAX_ALL_STREAMS =
+            CONTROLLABLE_STREAMS.toList() + AudioManager.STREAM_SYSTEM
 
         fun streamLabel(stream: Int): String = when (stream) {
             AudioManager.STREAM_MUSIC -> "Music"
@@ -95,8 +99,6 @@ class LoudnessBoostController(private val context: Context) {
         Log.i(TAG, "Boost disabled")
     }
 
-    fun isActive(): Boolean = enhancer?.enabled == true
-
     data class StreamVolume(
         val stream: Int,
         val current: Int,
@@ -121,52 +123,42 @@ class LoudnessBoostController(private val context: Context) {
         }
     }
 
-    fun setStreamVolume(stream: Int, volume: Int) {
+    /** @return false if Android refused the change (e.g. Do Not Disturb is on) */
+    fun setStreamVolume(stream: Int, volume: Int): Boolean {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        try {
-            val max = am.getStreamMaxVolume(stream)
-            am.setStreamVolume(stream, volume.coerceIn(0, max), 0)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Cannot set stream $stream", e)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Invalid stream $stream", e)
-        }
-    }
-
-    fun setStreamVolumeFraction(stream: Int, fraction: Float) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        try {
-            val max = am.getStreamMaxVolume(stream)
-            val vol = (fraction.coerceIn(0f, 1f) * max).toInt()
-            am.setStreamVolume(stream, vol, 0)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Cannot set stream $stream", e)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Invalid stream $stream", e)
-        }
-    }
-
-    /** Max STREAM_MUSIC plus RING, ALARM, NOTIFICATION, SYSTEM. */
-    fun maxAllVolumes() {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val streams = intArrayOf(
-            AudioManager.STREAM_MUSIC,
-            AudioManager.STREAM_RING,
-            AudioManager.STREAM_ALARM,
-            AudioManager.STREAM_NOTIFICATION,
-            AudioManager.STREAM_SYSTEM
-        )
-        for (stream in streams) {
-            try {
-                val max = am.getStreamMaxVolume(stream)
-                am.setStreamVolume(stream, max, 0)
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Cannot set stream $stream", e)
-            } catch (e: IllegalArgumentException) {
-                Log.w(TAG, "Invalid stream $stream", e)
+        return try {
+            val min = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                am.getStreamMinVolume(stream)
+            } else {
+                0
             }
+            am.setStreamVolume(stream, volume.coerceIn(min, am.getStreamMaxVolume(stream)), 0)
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Cannot set stream $stream", e)
+            false
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Invalid stream $stream", e)
+            false
         }
     }
+
+    /**
+     * Max every stream in [MAX_ALL_STREAMS].
+     * @return the volumes from before, for [restoreVolumes], and whether every change was allowed
+     */
+    fun maxAllVolumes(): MaxAllResult {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val previous = MAX_ALL_STREAMS.associateWith { am.getStreamVolume(it) }
+        val allowed = MAX_ALL_STREAMS.map { setStreamVolume(it, am.getStreamMaxVolume(it)) }
+        return MaxAllResult(previous, allowed.all { it })
+    }
+
+    fun restoreVolumes(volumes: Map<Int, Int>) {
+        volumes.forEach { (stream, volume) -> setStreamVolume(stream, volume) }
+    }
+
+    data class MaxAllResult(val previous: Map<Int, Int>, val allAllowed: Boolean)
 
     private fun releaseQuietly() {
         try {

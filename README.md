@@ -25,6 +25,18 @@ adb install -r VolumeBoost-1.1.0.apk
 adb uninstall com.maximus.volumeboost && adb install VolumeBoost-1.1.0.apk
 ```
 
+## Unreleased
+
+- **Fixed:** crash on devices that don’t support the boost effect (now shows the error instead)
+- **Fixed:** boost could jump to 50% after Android restarted the service; it now returns to your saved level
+- **Fixed:** “Turn off” in the notification could be forgotten, so boost came back later
+- **Fixed:** notification and Quick Settings tile showing an out-of-date level or state
+- Boost resumes after an app update, not only after a reboot
+- **Max all** can be undone
+- Volume sliders follow the volume keys; a message appears when Android blocks a change (e.g. Do Not Disturb)
+- Presets above the soft cap are disabled while the cap is on
+- More readable warning colors in light theme; smaller APK
+
 ## What’s new in 1.1.0
 
 - **Quick presets** — Off / Mild / Medium / Strong / Max chips (fine slider kept)
@@ -61,6 +73,8 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ./gradlew assembleRelease
 ```
+
+Run the tests with `./gradlew testDebugUnitTest`.
 
 Release APK: `app/build/outputs/apk/release/app-release.apk`  
 Also copy to project root as `VolumeBoost-1.1.0.apk` for releases.

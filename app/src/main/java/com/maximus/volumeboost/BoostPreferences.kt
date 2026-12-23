@@ -19,7 +19,7 @@ class BoostPreferences(private val context: Context) {
     private val batteryNudgeDismissedKey = booleanPreferencesKey("battery_nudge_dismissed")
 
     val boostLevel: Flow<Float> = context.dataStore.data.map { prefs ->
-        prefs[boostLevelKey] ?: 50f
+        prefs[boostLevelKey] ?: DEFAULT_LEVEL
     }
 
     val boostEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -60,6 +60,7 @@ class BoostPreferences(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_LEVEL = 50f
         const val SOFT_CAP_PERCENT = 60f
         /** Approximate: MAX_GAIN_MB/100 = 25 dB at 100%. */
         const val MAX_GAIN_DB = 25f

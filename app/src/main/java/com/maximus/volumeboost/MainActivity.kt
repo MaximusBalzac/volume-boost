@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -29,11 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,8 +45,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,15 +61,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.maximus.volumeboost.ui.theme.SuccessGreen
 import com.maximus.volumeboost.ui.theme.VolumeBoostTheme
-import com.maximus.volumeboost.ui.theme.WarningAmber
+import com.maximus.volumeboost.ui.theme.successColor
+import com.maximus.volumeboost.ui.theme.warningColor
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -92,6 +95,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Volume keys adjust music here even when nothing is playing.
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         val filter = IntentFilter(ACTION_BOOST_FAILED)
         ContextCompat.registerReceiver(
@@ -146,10 +151,18 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
         }
     }
 
-    LaunchedEffect(state.snackbarMessage) {
-        state.snackbarMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+    LaunchedEffect(state.snackbar) {
+        state.snackbar?.let { content ->
+            val result = snackbarHostState.showSnackbar(
+                message = content.text,
+                actionLabel = if (content.undoVolumes != null) "Undo" else null,
+                duration = if (content.undoVolumes != null) SnackbarDuration.Long
+                else SnackbarDuration.Short
+            )
             viewModel.clearSnackbar()
+            if (result == SnackbarResult.ActionPerformed && content.undoVolumes != null) {
+                viewModel.undoMaxVolumes(content.undoVolumes)
+            }
         }
     }
 
@@ -163,7 +176,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            Icons.AutoMirrored.Filled.VolumeUp,
+                            painterResource(R.drawable.ic_speaker),
                             contentDescription = null,
                             modifier = Modifier.padding(end = 8.dp)
                         )
@@ -209,14 +222,15 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                             if (state.boostEnabled) "Active" else "Inactive",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (state.boostEnabled) SuccessGreen
+                            color = if (state.boostEnabled) successColor
                             else MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            if (state.boostEnabled) {
-                                "Digital gain is applied"
-                            } else {
-                                "Tap to apply LoudnessEnhancer"
+                            when {
+                                !state.boostEnabled -> "Turn on to make audio louder"
+                                state.boostLevel.roundToInt() == 0 ->
+                                    "Level is 0%, so nothing is boosted"
+                                else -> "Making audio louder"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -243,7 +257,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                 "${state.boostLevel.roundToInt()}%",
                 fontSize = 52.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (highGain) WarningAmber else MaterialTheme.colorScheme.primary,
+                color = if (highGain) warningColor else MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -257,7 +271,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                 Text(
                     "Strong gain — clipping/distortion more likely",
                     style = MaterialTheme.typography.bodySmall,
-                    color = WarningAmber,
+                    color = warningColor,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -272,6 +286,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .semantics { contentDescription = "Boost level" }
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -308,12 +323,9 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                     "Max" to 100f
                 )
                 presets.forEach { (label, value) ->
-                    val selected = state.boostLevel.roundToInt() == value.roundToInt() ||
-                        (label == "Max" && state.softCap &&
-                            state.boostLevel.roundToInt() == BoostPreferences.SOFT_CAP_PERCENT.roundToInt() &&
-                            value == 100f)
                     FilterChip(
-                        selected = selected,
+                        selected = state.boostLevel.roundToInt() == value.roundToInt(),
+                        enabled = value <= sliderMax,
                         onClick = { viewModel.applyPreset(value) },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
@@ -404,7 +416,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                         )
                     ) {
                         Icon(
-                            Icons.AutoMirrored.Filled.VolumeUp,
+                            painterResource(R.drawable.ic_speaker),
                             contentDescription = null,
                             modifier = Modifier.size(22.dp)
                         )
@@ -427,9 +439,9 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
                             Icon(
-                                Icons.Filled.BatteryAlert,
+                                painterResource(R.drawable.ic_battery_alert),
                                 contentDescription = null,
-                                tint = WarningAmber,
+                                tint = warningColor,
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(Modifier.size(10.dp))
@@ -503,7 +515,7 @@ fun VolumeBoostApp(viewModel: BoostViewModel) {
                     Icon(
                         Icons.Filled.Warning,
                         contentDescription = null,
-                        tint = WarningAmber,
+                        tint = warningColor,
                         modifier = Modifier
                             .size(22.dp)
                             .padding(top = 2.dp)
@@ -569,12 +581,14 @@ private fun StreamVolumeRow(
                 onClick = { onStep(-1) },
                 modifier = Modifier.size(36.dp)
             ) {
-                Icon(Icons.Filled.Remove, contentDescription = "Decrease $label")
+                Icon(painterResource(R.drawable.ic_remove), contentDescription = "Decrease $label")
             }
             Slider(
                 value = fraction,
                 onValueChange = onFractionChange,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = "$label volume" }
             )
             IconButton(
                 onClick = { onStep(1) },

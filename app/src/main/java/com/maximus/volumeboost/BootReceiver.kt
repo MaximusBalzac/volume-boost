@@ -9,11 +9,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Restarts [BoostForegroundService] after reboot when the user left boost enabled.
+ * Restarts [BoostForegroundService] after a reboot or app update when the user left boost enabled.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent?.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED
+        ) return
 
         val pendingResult = goAsync()
         val appContext = context.applicationContext

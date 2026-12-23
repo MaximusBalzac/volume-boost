@@ -2,24 +2,30 @@ package com.maximus.volumeboost
 
 import android.app.Application
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** [undoVolumes] holds stream volumes to go back to; when set, the snackbar offers Undo. */
+data class SnackbarContent(val text: String, val undoVolumes: Map<Int, Int>? = null)
 
 data class BoostUiState(
-    val boostLevel: Float = 50f,
+    val boostLevel: Float = BoostPreferences.DEFAULT_LEVEL,
     val boostEnabled: Boolean = false,
     val softCap: Boolean = false,
-    val snackbarMessage: String? = null,
+    val snackbar: SnackbarContent? = null,
     val needsNotificationPermission: Boolean = false,
     val showBatteryNudge: Boolean = false,
     val streamVolumes: List<LoudnessBoostController.StreamVolume> = emptyList()
@@ -32,16 +38,20 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(BoostUiState())
     val uiState: StateFlow<BoostUiState> = _uiState.asStateFlow()
 
+    /** Keeps the stream sliders in step with the volume keys and other apps. */
+    private val volumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = refreshStreamVolumes()
+    }
+
     init {
-        prefs.boostLevel
-            .stateIn(viewModelScope, SharingStarted.Eagerly, 50f)
-            .let { flow ->
-                viewModelScope.launch {
-                    flow.collect { level ->
-                        _uiState.value = _uiState.value.copy(boostLevel = level)
-                    }
-                }
+        application.contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI, true, volumeObserver
+        )
+        viewModelScope.launch {
+            prefs.boostLevel.collect { level ->
+                _uiState.value = _uiState.value.copy(boostLevel = level)
             }
+        }
         viewModelScope.launch {
             prefs.boostEnabled.collect { enabled ->
                 _uiState.value = _uiState.value.copy(boostEnabled = enabled)
@@ -59,11 +69,21 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
         refreshStreamVolumes()
         refreshBatteryNudge()
         viewModelScope.launch {
-            kotlinx.coroutines.delay(100)
-            val state = _uiState.value
-            if (state.boostEnabled && !BoostForegroundService.isRunning) {
-                BoostForegroundService.start(getApplication(), state.boostLevel)
-            }
+            // Read the saved values: the UI state may still hold its defaults here.
+            val enabled = prefs.boostEnabled.first()
+            val level = prefs.boostLevel.first()
+            if (enabled && !BoostForegroundService.isRunning) startBoost(level)
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().contentResolver.unregisterContentObserver(volumeObserver)
+        super.onCleared()
+    }
+
+    private fun startBoost(level: Float) {
+        if (!BoostForegroundService.start(getApplication(), level)) {
+            onBoostFailed("Android did not allow boost to start")
         }
     }
 
@@ -134,11 +154,10 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
         }
         val app = getApplication<Application>()
         if (enabled) {
-            BoostForegroundService.start(app, _uiState.value.boostLevel)
             _uiState.value = _uiState.value.copy(boostEnabled = true)
+            startBoost(_uiState.value.boostLevel)
         } else {
             BoostForegroundService.stop(app)
-            controller.disable()
             _uiState.value = _uiState.value.copy(boostEnabled = false)
         }
     }
@@ -154,9 +173,23 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun maxVolumes() {
-        controller.maxAllVolumes()
+        val result = controller.maxAllVolumes()
         refreshStreamVolumes()
-        showSnackbar("All volume streams set to maximum")
+        _uiState.value = _uiState.value.copy(
+            snackbar = SnackbarContent(
+                text = if (result.allAllowed) {
+                    "All volume streams set to maximum"
+                } else {
+                    "Some volumes were blocked, possibly by Do Not Disturb"
+                },
+                undoVolumes = result.previous
+            )
+        )
+    }
+
+    fun undoMaxVolumes(previous: Map<Int, Int>) {
+        controller.restoreVolumes(previous)
+        refreshStreamVolumes()
     }
 
     fun refreshStreamVolumes() {
@@ -164,13 +197,20 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setStreamVolumeFraction(stream: Int, fraction: Float) {
-        controller.setStreamVolumeFraction(stream, fraction)
-        refreshStreamVolumes()
+        val sv = _uiState.value.streamVolumes.find { it.stream == stream } ?: return
+        setStreamVolume(stream, (fraction * sv.max).roundToInt())
     }
 
     fun adjustStreamVolume(stream: Int, delta: Int) {
         val current = _uiState.value.streamVolumes.find { it.stream == stream } ?: return
-        controller.setStreamVolume(stream, current.current + delta)
+        setStreamVolume(stream, current.current + delta)
+    }
+
+    private fun setStreamVolume(stream: Int, volume: Int) {
+        if (!controller.setStreamVolume(stream, volume)) {
+            val label = LoudnessBoostController.streamLabel(stream)
+            showSnackbar("$label volume was blocked, possibly by Do Not Disturb")
+        }
         refreshStreamVolumes()
     }
 
@@ -187,11 +227,11 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showSnackbar(message: String) {
-        _uiState.value = _uiState.value.copy(snackbarMessage = message)
+        _uiState.value = _uiState.value.copy(snackbar = SnackbarContent(message))
     }
 
     fun clearSnackbar() {
-        _uiState.value = _uiState.value.copy(snackbarMessage = null)
+        _uiState.value = _uiState.value.copy(snackbar = null)
     }
 
     fun onBoostFailed(message: String) {
@@ -200,7 +240,7 @@ class BoostViewModel(application: Application) : AndroidViewModel(application) {
         }
         _uiState.value = _uiState.value.copy(
             boostEnabled = false,
-            snackbarMessage = message
+            snackbar = SnackbarContent(message)
         )
     }
 }
